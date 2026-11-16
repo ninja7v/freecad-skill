@@ -1,19 +1,59 @@
 name: tests
 
+# Pull requests run what their changes need (tests/ci_scope.py); the scheduled and manual runs always run
+# everything. A branch pushed without a pull request runs nothing: open a (draft) pull request,
+# or start this workflow by hand (Actions > tests > Run workflow).
 on:
-  push:
   pull_request:
+    branches: [main]
+  schedule:
+    - cron: "23 4 1,15 * *"  # fresh FreeCAD environment (new cache period), catches conda-forge updates
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}  # a new push supersedes the old run
 
 jobs:
+  changes:
+    name: select jobs
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      freecad: ${{ steps.scope.outputs.freecad }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0  # the diff runs from the pull request's merge base
+          persist-credentials: false
+      # The rules come from the base branch, so a pull request cannot loosen its own selection.
+      - id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git show "$BASE:tests/ci_scope.py" > "$RUNNER_TEMP/ci_scope.py"; then
+            python3 "$RUNNER_TEMP/ci_scope.py" "$BASE" "$HEAD"
+          else
+            echo "freecad=true" >> "$GITHUB_OUTPUT"
+            echo "**FreeCAD jobs:** freecad=true ($GITHUB_EVENT_NAME: full suite)" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
   lint:
     name: ruff (lint and format)
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
-      - run: pip install ruff
+      - run: pip install ruff==0.17.5  # pinned: a new ruff release must not fail unrelated pull requests
       - name: Lint
         run: ruff check --output-format=github .
       - name: Format
@@ -22,19 +62,30 @@ jobs:
   pure:
     name: pure tests (no FreeCAD), Python ${{ matrix.python }}
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     strategy:
+      fail-fast: false
       matrix:
         python: ["3.12", "3.13", "3.14"]  # the launcher requires Python 3.12+
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python }}
       - run: python tests/run.py --pure -v
+      - name: Tests left the checkout clean
+        run: |
+          left=$(git status --porcelain --ignored --untracked-files=all | grep -v '__pycache__/' || true)
+          if [ -n "$left" ]; then echo "::error::the tests changed or left files in the checkout"; echo "$left"; exit 1; fi
 
   freecad:
     name: FreeCAD ${{ matrix.freecad }} on ${{ matrix.os }}
+    needs: [changes, lint, pure]  # the cheap checks first: a lint slip costs seconds, not three FreeCAD installs
+    if: needs.changes.outputs.freecad == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
@@ -44,15 +95,75 @@ jobs:
       run:
         shell: bash -el {0}
     steps:
-      - uses: actions/checkout@v4
-      - uses: conda-incubator/setup-miniconda@v3
+      - uses: actions/checkout@v7
         with:
-          miniforge-version: latest
-          channels: conda-forge
-          activate-environment: fc
-      - name: Install FreeCAD
-        run: conda install -y "freecad=${{ matrix.freecad }}" "python>=3.12" calculix gmsh
+          persist-credentials: false
+      - name: System Python, for the launcher as most users run it
+        id: syspy
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          update-environment: false  # keep the FreeCAD environment first on PATH
+      - name: Cache period
+        id: period  # half months, matching the schedule: its run on main creates the cache pull requests reuse
+        run: echo "period=$(date -u +%Y-%m)-$([ "$(date -u +%d)" -lt 15 ] && echo a || echo b)" >> "$GITHUB_OUTPUT"
+      # The cache key also holds the OS, architecture, these specs and the micromamba version; it changes every
+      # half month so that conda-forge updates are picked up. The Doctor step prints the FreeCAD version used.
+      - name: Install FreeCAD (conda-forge, cached for half a month)
+        uses: mamba-org/setup-micromamba@v3
+        with:
+          environment-name: fc
+          create-args: >-
+            freecad=${{ matrix.freecad }}
+            python>=3.12
+            calculix
+            gmsh
+          cache-environment: true
+          cache-environment-key: freecad-${{ steps.period.outputs.period }}
+          post-cleanup: none  # hosted runners are discarded
       - name: Doctor
         run: python scripts/fcskill.py doctor
-      - name: Tests
+      - name: Tests (FreeCAD imported by the environment's Python)
+        timeout-minutes: 15
         run: python tests/run.py -v
+      - name: Launcher tests through FreeCADCmd, from a separate Python
+        timeout-minutes: 10
+        env:
+          SYS_PYTHON: ${{ steps.syspy.outputs.python-path }}
+        run: |
+          fc=$(python -c "import shutil; print(shutil.which('freecadcmd') or shutil.which('FreeCADCmd') or '')")
+          if [ -z "$fc" ]; then echo "::error::freecadcmd not found in the FreeCAD environment"; exit 1; fi
+          py="$SYS_PYTHON"
+          if [ "$RUNNER_OS" = Windows ]; then py=$(cygpath -u "$py"); fi
+          export FCSKILL_FREECAD="$fc"
+          "$py" scripts/fcskill.py doctor
+          cd tests && "$py" -m unittest -v test_launcher
+      - name: Tests left the checkout clean
+        run: |
+          left=$(git status --porcelain --ignored --untracked-files=all | grep -v '__pycache__/' || true)
+          if [ -n "$left" ]; then echo "::error::the tests changed or left files in the checkout"; echo "$left"; exit 1; fi
+
+  # The one check to require in branch protection: it fails unless every job that had to run passed.
+  result:
+    name: CI result
+    if: always()  # a skipped required check counts as passed, so this must also run (and fail) on cancellation
+    needs: [changes, lint, pure, freecad]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - env:
+          NEED_FREECAD: ${{ needs.changes.outputs.freecad }}
+          CHANGES: ${{ needs.changes.result }}
+          LINT: ${{ needs.lint.result }}
+          PURE: ${{ needs.pure.result }}
+          FREECAD: ${{ needs.freecad.result }}
+        run: |
+          echo "select jobs: $CHANGES, lint: $LINT, pure tests: $PURE, FreeCAD: $FREECAD (needed: ${NEED_FREECAD:-unknown})"
+          ok=true
+          for r in "$CHANGES" "$LINT" "$PURE"; do [ "$r" = success ] || ok=false; done
+          if [ "$NEED_FREECAD" = false ]; then
+            [ "$FREECAD" = skipped ] || ok=false
+          else
+            [ "$FREECAD" = success ] || ok=false  # also when the selection itself failed: never pass untested
+          fi
+          if [ "$ok" != true ]; then echo "::error::CI failed: see the failed or skipped jobs above"; exit 1; fi

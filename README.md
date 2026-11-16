@@ -230,6 +230,11 @@ python3 scripts/fcskill.py describe --markdown > docs/OPERATIONS.md   # after ch
 ruff check . && ruff format .   # lint and format (CI runs both; config in pyproject.toml)
 ```
 
+CI (`.github/workflows/tests.yml`) runs on pull requests, on the 1st and 15th of each month, and by hand;
+a branch pushed without a pull request is not tested. Lint and the pure tests always run. The FreeCAD jobs (Linux, macOS,
+Windows) are skipped only when a pull request changes nothing but docs and release metadata
+(`tests/ci_scope.py`, as it is on the base branch); any other file runs them. Require the **CI result** check in branch protection.
+
 To add an operation:
 
 1. Declare it in `scripts/fcengine/catalog.py`.

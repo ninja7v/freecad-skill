@@ -2,6 +2,8 @@
 
 import math
 import os
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -820,6 +822,118 @@ class DocsTests(unittest.TestCase):
         skill = (ROOT / "SKILL.md").read_text(encoding="utf-8")
         missing = [op.name for op in catalog.OPS if f"`{op.name}`" not in skill]
         self.assertEqual(missing, [], "ops missing from SKILL.md")
+
+    def test_documented_requests_validate(self):
+        """Every JSON request (or list of steps) in the docs passes validation. This is what lets a
+        docs-only pull request skip the FreeCAD jobs (tests/ci_scope.py)."""
+        import json
+        import re
+
+        checked = 0
+        for path in [*sorted(ROOT.glob("*.md")), *sorted((ROOT / "docs").glob("*.md"))]:
+            text = path.read_text(encoding="utf-8")
+            for m in re.finditer(r"```json\n(.*?)```", text, re.S):
+                line = text.count("\n", 0, m.start()) + 1
+                with self.subTest(f"{path.name}:{line}"):
+                    src = m.group(1)
+                    try:
+                        block = json.loads(src)
+                    except json.JSONDecodeError:
+                        block = json.loads(f"[{src.strip().rstrip(',')}]")  # a fragment: some steps
+                    if isinstance(block, dict) and "status" in block:
+                        continue  # an example response
+                    req = block if isinstance(block, dict) else {"doc": "x.FCStd", "steps": block}
+                    self.assertEqual(problems(req), [])
+                    checked += 1
+        self.assertGreater(checked, 30)  # the pattern still finds the examples
+
+
+class CiScopeTests(unittest.TestCase):
+    """CI change detection (tests/ci_scope.py): which pull requests may skip the FreeCAD jobs."""
+
+    def setUp(self):
+        sys.path.insert(0, str(ROOT / "tests"))
+        import ci_scope
+
+        self.scope = ci_scope
+
+    def tearDown(self):
+        sys.path.remove(str(ROOT / "tests"))
+
+    def test_scenarios(self):
+        needs = self.scope.needs_freecad
+        docs_only = [
+            ["README.md"],
+            ["docs/SHAPES.md", "SKILL.md", "CHANGELOG.md"],
+            ["skill.json", ".claude-plugin/marketplace.json", "LICENSE", ".clawhubignore"],
+            ["docs\\PARTS.md"],  # Windows separators
+        ]
+        for files in docs_only:
+            self.assertFalse(needs(files), files)
+        full = {
+            "validation": ["scripts/fcengine/validate.py"],
+            "catalog": ["scripts/fcengine/catalog.py"],
+            "solids": ["scripts/fcengine/ops/solids.py"],
+            "booleans": ["scripts/fcengine/ops/booleans.py"],
+            "partdesign": ["scripts/fcengine/ops/partdesign.py"],
+            "assembly": ["scripts/fcengine/ops/assembly.py"],
+            "fem": ["scripts/fcengine/ops/fem.py"],
+            "import/export": ["scripts/fcengine/ops/importer.py", "scripts/fcengine/ops/export.py"],
+            "workspace": ["scripts/fcengine/workspace.py"],
+            "library": ["scripts/fcengine/library.py"],
+            "cli": ["scripts/fcskill.py"],
+            "shared geometry": ["scripts/fcengine/geometry.py"],
+            "examples run in FreeCAD": ["examples/table.json"],
+            "tooling": ["pyproject.toml"],
+            "ci": [".github/workflows/tests.yml"],
+            "tests": ["tests/test_engine.py"],
+            "mixed": ["README.md", "scripts/fcengine/ops/fem.py"],
+            "unknown file": ["tools/release.sh"],
+            "markdown inside code": ["scripts/fcengine/NOTES.md"],
+            "nested docs folder": ["docs/img/figure.md"],
+            "nothing listed": [],
+        }
+        for what, files in full.items():
+            self.assertTrue(needs(files), what)
+
+    @unittest.skipUnless(shutil.which("git"), "git not installed")
+    def test_diff_covers_every_commit_renames_and_deletions(self):
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "gitconfig").write_text("")  # ignore the user's git config (signing, hooks)
+            env = {"GIT_CONFIG_GLOBAL": str(Path(d) / "gitconfig"), "GIT_CONFIG_NOSYSTEM": "1"}
+            repo = Path(d) / "repo"
+            repo.mkdir()
+
+            def git(*args):
+                ident = ["-c", "user.name=ci", "-c", "user.email=ci@example.invalid", "-c", "commit.gpgsign=false"]
+                cp = subprocess.run(["git", *ident, *args], cwd=repo, check=True, capture_output=True, text=True)
+                return cp.stdout.strip()
+
+            with mock.patch.dict(os.environ, env):
+                git("init", "-q")
+                (repo / "a.py").write_text("x = 1\n")
+                (repo / "gone.py").write_text("y = 1\n")
+                git("add", ".")
+                git("commit", "-qm", "base")
+                base = git("rev-parse", "HEAD")
+                git("mv", "a.py", "a.md")  # code moved to a docs-looking path
+                git("rm", "-q", "gone.py")
+                git("commit", "-qm", "1")
+                (repo / "README.md").write_text("docs\n")  # a later, docs-only commit
+                git("add", ".")
+                git("commit", "-qm", "2")
+                files = self.scope.changed_files(base, "HEAD", cwd=str(repo))
+                self.assertEqual(sorted(files), ["README.md", "a.md", "a.py", "gone.py"])
+                self.assertTrue(self.scope.needs_freecad(files))
+                import contextlib
+                import io
+
+                err = io.StringIO()  # keep the "::warning::" line out of CI logs (it would become an annotation)
+                with contextlib.redirect_stderr(err):
+                    self.assertIsNone(self.scope.changed_files("0" * 40, "HEAD", cwd=str(repo)))
+                self.assertIn("running the full suite", err.getvalue())
 
 
 if __name__ == "__main__":
