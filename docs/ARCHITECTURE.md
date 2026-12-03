@@ -190,3 +190,14 @@ or the host `/tmp`. The launcher copies the engine and, when needed, the documen
   arrays, copy and scale) imports `FreeCADGui` at load time (`draftutils/params.py` →
   `init_draft_statusbar`), which fails headless where the GUI library can't load, e.g. conda on macOS and
   Windows. 1.1 guards that import.
+- FreeCAD 26.3 (calendar versions: `FreeCAD.Version()` gives `26`, `3`) runs the same engine; both versions run the
+  whole test suite. What differed, measured on 26.3:
+  - `GmshTools` names its input file `model_file` (1.1: `temp_file_geo`), so the single-threaded Gmsh run reads either.
+  - Removing a TechDraw view while a dimension still references it raises `NameError`; dimensions are removed first.
+  - New features check for the property or type they need (`StartType`, `CosmeticThread`, `SuppressedIndices`,
+    `PartDesign::PointPattern`, `PartDesign::Defeaturing`, `Sketch.setTextAndFont`) and answer `UNSUPPORTED` on 1.1.
+  - A `PointPattern` with `RelativeToFirst` places the copies at offsets from the original and drops the original.
+  - Sketcher text: a `Text` constraint `[handle, 0]` on a construction line draws the letters; the line's length is
+    the cap height and the text reads along +X from it (so a vertical line gives upright text).
+  - `plane_placement` builds its third axis as a x b, which for XZ is -Y while the skill's normal is +Y: convert a
+    position to plane coordinates by projecting on `PLANES`, not with the inverse placement.

@@ -1,5 +1,32 @@
 # Changelog
 
+## 3.1.0
+
+FreeCAD 26.3 support. The skill runs on 1.1 and 26.3; the full test suite passes on both (Linux, 1.1.4 snap and
+the 26.3 AppImage). The conda-forge package of 26.3 does not exist yet, so CI still tests 1.1 only.
+
+### Fixed
+- **FEM on 26.3.** `fem_static` failed with `INTERNAL` because 26.3 renamed the Gmsh input-file attribute
+  (`temp_file_geo` is `model_file`). The single-threaded, time-limited Gmsh run reads either name.
+- **Re-running `drawing` on 26.3.** Replacing an existing drawing page raised `NameError: Unknown document`,
+  because 26.3 refuses to remove a view while a dimension still references it. Dimensions are removed first.
+
+### Added (FreeCAD 26.3 or newer; older versions answer `UNSUPPORTED`)
+- `extrude` in a body: `start_offset`, to start a pad or pocket away from its profile plane (a number or an
+  expression such as `"=Params.lift"`).
+- `hole`: `cosmetic_thread`, with `threaded`, marks the thread as a cosmetic annotation instead of modelling it.
+  The bore is the thread's minor diameter, so it computes and exports as fast as a plain hole.
+- `point_array`: repeat a pad, pocket or hole of a body at chosen offsets from the original (a PartDesign point
+  pattern). The original is replaced by the copies; include `[0, 0]` to keep it.
+- `text` in a body: `body` and `mode` pad ('add') or pocket ('remove') the letters as a Sketcher text, so lettering
+  is a feature of the body: raised on a face, or engraved into it. `align` and `angle` work as for the
+  stand-alone solid.
+- `skip` on `linear_array` and `polar_array`, for features of a body: leave out instances (numbered from 0, the
+  original) to make gaps in a row or a ring.
+- `defeature`: remove faces from a body and heal the part, selected like `shell`'s `open_faces`, e.g.
+  `"faces": "%CYLINDER and r<4"` fills small holes and removes rounds to simplify a model for FEM or export.
+  It can be edited afterwards with `set` (`faces`).
+
 ## 3.0.1
 
 Fixes for the two weaknesses the ClawHub security audit of 3.0.0 confirmed, and a clearer scope.

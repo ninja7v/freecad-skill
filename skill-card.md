@@ -58,7 +58,7 @@ Mitigation: Network is used only by the library command and by import steps that
 
 ## Skill Version(s):
 
-3.0.1
+3.1.0
 
 ## Ethical Considerations:
 
