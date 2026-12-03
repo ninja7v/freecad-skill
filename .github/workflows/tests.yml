@@ -1,13 +1,13 @@
 name: tests
 
-# Pull requests run what their changes need (tests/ci_scope.py); the scheduled and manual runs always run
+# Pull requests run what their changes need (tests/ci_scope.py); pushes to main and manual runs always run
 # everything. A branch pushed without a pull request runs nothing: open a (draft) pull request,
 # or start this workflow by hand (Actions > tests > Run workflow).
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
-  schedule:
-    - cron: "23 4 1,15 * *"  # fresh FreeCAD environment (new cache period), catches conda-forge updates
   workflow_dispatch:
 
 permissions:
@@ -105,7 +105,7 @@ jobs:
           python-version: "3.12"
           update-environment: false  # keep the FreeCAD environment first on PATH
       - name: Cache period
-        id: period  # half months, matching the schedule: its run on main creates the cache pull requests reuse
+        id: period  # half months; the first run of a period on main (a push) creates the cache pull requests reuse
         run: echo "period=$(date -u +%Y-%m)-$([ "$(date -u +%d)" -lt 15 ] && echo a || echo b)" >> "$GITHUB_OUTPUT"
       # The cache key also holds the OS, architecture, these specs and the micromamba version; it changes every
       # half month so that conda-forge updates are picked up. The Doctor step prints the FreeCAD version used.

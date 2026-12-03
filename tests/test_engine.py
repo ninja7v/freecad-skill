@@ -21,6 +21,7 @@ import FreeCAD as App  # noqa: E402
 from fcengine.runner import execute  # noqa: E402
 
 PI = math.pi
+NEW_FREECAD = tuple(int(x) for x in App.Version()[:2]) >= (26, 3)  # features added after 1.1
 
 
 class EngineCase(unittest.TestCase):
@@ -1037,6 +1038,96 @@ class PartDesignTests(EngineCase):
         self.run_err(self.BODY + [dict(tapped, threaded=True, type="counterbore")], "INVALID_PARAM")
         bad = {k: v for k, v in tapped.items() if k != "size"}
         self.run_err(self.BODY + [dict(bad, diameter=5, threaded=True)], "INVALID_PARAM")
+
+    def test_start_offset(self):
+        step = {"op": "extrude", "body": "B", "height": 5, "start_offset": 3, "shapes": [{"rect": [0, 0, 40, 20]}]}
+        steps = [{"op": "body", "name": "B"}, step]
+        if not NEW_FREECAD:
+            self.run_err(steps, "UNSUPPORTED")
+            return
+        r = self.run_ok(steps)
+        self.assertBBox(self.result(r, "B"), [0, 0, 3], [40, 20, 8])
+        self.assertVolume(self.result(r, "B"), 40 * 20 * 5)
+        r = self.run_ok(
+            [
+                {"op": "set_params", "values": {"lift": 4}},
+                {"op": "body", "name": "B"},
+                dict(step, start_offset="=Params.lift"),
+            ]
+        )
+        self.assertBBox(self.result(r, "B"), [0, 0, 4], [40, 20, 9])
+        self.run_err([{k: v for k, v in step.items() if k != "body"}], "INVALID_REQUEST")
+
+    def test_cosmetic_thread(self):
+        tapped = {"op": "hole", "body": "Part", "name": "Tap", "at": [[10, 10]], "offset": "=Base.Length"}
+        tapped.update(size="M6", threaded=True, cosmetic_thread=True, depth=8)
+        if not NEW_FREECAD:
+            self.run_err(self.BODY + [tapped], "UNSUPPORTED")
+            return
+        r = self.run_ok(self.BODY + [tapped])
+        data = self.step(r, -1)["data"]
+        self.assertEqual((data["thread"], data["modelled"]), ("M6x1.0", False))
+        removed = 8000 - self.result(r, "Part")["volume"]
+        self.assertAlmostEqual(
+            removed, PI * ((self.step(r, -1)["data"]["diameter"]) / 2) ** 2 * 8, delta=1
+        )  # a plain bore
+        self.run_err(self.BODY + [dict(tapped, threaded=False)], "INVALID_REQUEST")
+
+    def test_skip_instances(self):
+        hole = {"op": "hole", "body": "Part", "name": "H", "at": [[5, 10]], "diameter": 4, "offset": "=Base.Length"}
+        row = {"op": "linear_array", "target": "H", "count": 4, "step": [8, 0, 0], "skip": [1, 3]}
+        if not NEW_FREECAD:
+            self.run_err(self.BODY + [hole, row], "UNSUPPORTED")
+            return
+        r = self.run_ok(self.BODY + [hole, row])
+        self.assertVolume(self.result(r, "Part"), 8000 - 2 * PI * 4 * 10, rel=1e-3)  # 2 of 4 holes
+        polar = {"op": "polar_array", "target": "H", "count": 4, "axis": [0, 0, 1], "center": [20, 10, 0], "skip": [0]}
+        r = self.run_ok(self.BODY + [dict(hole, at=[[26, 10]]), polar])
+        self.assertVolume(self.result(r, "Part"), 8000 - 3 * PI * 4 * 10, rel=1e-3)  # the original is skipped too
+        self.run_err(self.BODY + [hole, dict(row, skip=[4])], "INVALID_PARAM")
+        self.run_err([BOX, dict(row, target="B")], "INVALID_PARAM")  # not in a body
+
+    def test_point_array(self):
+        boss = {
+            "op": "extrude",
+            "body": "Part",
+            "name": "Boss",
+            "height": 3,
+            "offset": 10,
+            "shapes": [{"circle": [5, 5], "radius": 2}],
+        }
+        pts = {"op": "point_array", "target": "Boss", "points": [[0, 0], [10, 5], [25, 10]]}
+        if not NEW_FREECAD:
+            self.run_err(self.BODY + [boss, pts], "UNSUPPORTED")
+            return
+        r = self.run_ok(self.BODY + [boss, pts])
+        self.assertVolume(self.result(r, "Part"), 8000 + 3 * PI * 4 * 3, rel=1e-3)
+        r = self.run_ok(self.BODY + [boss, dict(pts, points=[[10, 5], [25, 10]])])  # the original is replaced
+        self.assertVolume(self.result(r, "Part"), 8000 + 2 * PI * 4 * 3, rel=1e-3)
+        self.run_err([BOX, dict(pts, target="B")], "INVALID_PARAM")
+
+    def test_defeature(self):
+        hole = {"op": "hole", "body": "Part", "name": "H", "at": [[10, 10]], "diameter": 6, "offset": "=Base.Length"}
+        fillet = {"op": "fillet", "target": "Part", "radius": 1, "edges": "|Z and >X"}
+        step = {"op": "defeature", "target": "Part", "faces": "%CYLINDER and r<4"}
+        if not NEW_FREECAD:
+            self.run_err(self.BODY + [hole, step], "UNSUPPORTED")
+            return
+        r = self.run_ok(self.BODY + [hole, fillet, step])
+        full = 8000 - (1 - PI / 4) * 10 * 2  # two rounded corners on the +X side
+        self.assertVolume(self.result(r, "Part"), full, rel=2e-3)  # the hole is filled, the corner fillets stay
+        r = self.run_ok(
+            self.BODY
+            + [
+                hole,
+                {**step, "faces": "r<4"},
+                {"op": "set", "target": "Defeature", "properties": {"faces": "%CYLINDER"}},
+            ]
+        )
+        self.assertVolume(self.result(r, "Part"), 8000, rel=1e-3)
+        self.run_err(self.BODY + [hole, dict(step, target="Base")], "INVALID_PARAM")  # a feature, not the body
+        self.run_err([BOX, dict(step, target="B")], "INVALID_PARAM")
+        self.run_err(self.BODY + [step], "INVALID_SELECTOR")  # nothing round to remove
 
     def test_body_rules(self):
         self.run_err(
@@ -2279,6 +2370,55 @@ class RenderTests(EngineCase):
 
 class TextTests(EngineCase):
     PLATE = {"op": "box", "name": "Plate", "length": 60, "width": 20, "height": 5}
+
+    def ink(self, name):
+        """Bounding box of a sketch's letters in the saved document."""
+        doc = App.openDocument(str(self.ws / "t.FCStd"))
+        try:
+            return doc.getObject(name).Shape.BoundBox
+        finally:
+            App.closeDocument(doc.Name)
+
+    def test_text_in_a_body(self):
+        body = [
+            {"op": "body", "name": "Part"},
+            {"op": "extrude", "body": "Part", "name": "Base", "height": 10, "shapes": [{"rect": [0, 0, 60, 30]}]},
+        ]
+        mark = {"op": "text", "body": "Part", "name": "Mark", "text": "HI", "size": 6, "height": 1}
+        mark.update(position=[30, 15, 10], align="center")
+        if not NEW_FREECAD:
+            self.run_err(body + [mark], "UNSUPPORTED")
+            return
+        r = self.run_ok(body + [mark])
+        raised = self.result(r, "Part")
+        self.assertBBox(raised, [0, 0, 0], [60, 30, 11])
+        added = raised["volume"] - 18000
+        self.assertGreater(added, 5)
+        bb = self.ink("Mark_Text")
+        self.assertAlmostEqual((bb.XMin + bb.XMax) / 2, 30, delta=0.5)  # centred on 'position'
+        self.assertAlmostEqual(bb.YMin, 12, delta=0.1)  # cap height 6, middle at y = 15
+        self.assertAlmostEqual(bb.YMax, 18, delta=0.1)
+        self.assertAlmostEqual(bb.ZMin, 10, delta=1e-6)
+        r = self.run_ok(body + [dict(mark, mode="remove")])  # engraved into the plate, against the normal
+        self.assertVolume(self.result(r, "Part"), 18000 - added, rel=1e-4)
+        r = self.run_ok(body + [dict(mark, angle=90, align="bottom_left")])  # turned: reads upwards from the point
+        bb = self.ink("Mark_Text")
+        self.assertAlmostEqual(bb.XLength, 6, delta=0.1)
+        self.assertAlmostEqual(bb.YLength, 5.4, delta=0.3)  # 90 degrees: the 6 mm height now runs along X
+        self.assertAlmostEqual(bb.YMin, 15, delta=0.5)
+        # on the other planes the text stands on the face its 'position' lies on: XZ reads from the front
+        for plane, pos, high in (("XZ", [30, 30, 5], "y"), ("YZ", [60, 15, 5], "x")):
+            with self.subTest(plane=plane):
+                note = dict(mark, plane=plane, position=pos, size=4, text="H")
+                r = self.run_ok(body + [note])
+                top = self.result(r, "Part")["bbox"]["max"]
+                self.assertAlmostEqual(top["xyz".index(high)], {"y": 31, "x": 61}[high], delta=1e-3)
+                r = self.run_ok(body + [dict(note, mode="remove")])  # cuts back into the plate
+                self.assertLess(self.result(r, "Part")["volume"], 18000)
+        self.run_err(body + [dict(mark, text="  ")], "INVALID_REQUEST")
+        self.run_err(
+            [self.PLATE, {k: v for k, v in dict(mark, mode="remove").items() if k != "body"}], "INVALID_REQUEST"
+        )
 
     def test_engrave_and_emboss(self):
         label = {"op": "text", "name": "Label", "text": "AB", "size": 8, "height": 2, "position": [5, 5, 4]}

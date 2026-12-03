@@ -36,7 +36,7 @@ agent checks the numbers, fixes mistakes, edits "make it 8 mm thick" in place
 
 ## Install
 
-Requirements: **Python 3.12 or newer** for the launcher (`python3 --version`), and FreeCAD 1.1 or newer. FreeCAD
+Requirements: **Python 3.12 or newer** for the launcher (`python3 --version`), and FreeCAD 1.1 or newer (1.1 and 26.3 are tested). FreeCAD
 keeps its own Python, whatever its version.
 
 ### 1. FreeCAD 1.1 or newer
@@ -190,9 +190,9 @@ an enclosure, a flanged bushing, a wheel, an L-bracket and a table. Each one ass
 - Not yet supported: nested assemblies, motion joints (gears, belts, screws), non-linear/modal/thermal FEM,
   surface modelling, and PDF/SVG drawing pages without the GUI (drawings are written as DXF).
 - Imported meshes (STL, OBJ, 3MF) become faceted solids: fine for cuts and fusions, not for fillets or FEM.
-- Requires FreeCAD 1.1 or newer. FreeCAD 1.0's Draft module needs the GUI libraries even when headless,
+- Requires FreeCAD 1.1 or newer; options marked 26.3 (`start_offset`, `cosmetic_thread`, `skip`, `text` in a body, and the ops `point_array` and `defeature`) need 26.3. FreeCAD 1.0's Draft module needs the GUI libraries even when headless,
   which breaks arrays and copies on conda's macOS and Windows builds, so older versions are refused with
-  `FREECAD_VERSION`. Verified by hand on Linux with FreeCAD 1.1 (snap); CI runs the suite on Linux, macOS
+  `FREECAD_VERSION`. Verified by hand on Linux with FreeCAD 1.1 (snap) and 26.3 (AppImage); CI runs the suite on Linux, macOS
   and Windows with conda-forge FreeCAD 1.1. Report problems with other setups, including the output of `doctor`.
 
 ## Breaking changes in v3
@@ -246,8 +246,8 @@ To add an operation:
 
 ```bash
 python3 tests/run.py                                   # everything green first
-clawhub skill publish . --version 3.0.1 --dry-run      # check what will be uploaded
-clawhub skill publish . --version 3.0.1 \
+clawhub skill publish . --version 3.1.0 --dry-run      # check what will be uploaded
+clawhub skill publish . --version 3.1.0 \
   --categories development,creative --topics cad,freecad,3d-printing,step,parametric
 clawhub scan --slug freecad-skill                      # read the security report
 ```
@@ -264,7 +264,7 @@ from this repository, so nothing is uploaded for them:
 ```bash
 claude plugin validate .                               # .claude-plugin/marketplace.json
 DISABLE_TELEMETRY=1 npx skills add . --list            # skills.sh finds exactly one skill
-git tag v3.0.1 && git push origin main v3.0.1
+git tag v3.1.0 && git push origin main v3.1.0
 ```
 
 - The version lives in `scripts/fcengine/__init__.py`, `SKILL.md`, `skill.json`,
